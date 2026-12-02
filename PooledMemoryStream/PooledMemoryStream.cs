@@ -8,10 +8,14 @@ namespace BetterStreams
 {
     public sealed class PooledMemoryStream : Stream
     {
-        private const float overexpansionFactor = 2;
+        private const int OverexpansionFactor = 2;
+
+        // Same limit as Array.MaxLength (byte arrays) on .NET Core.
+        private const int MaxLength = 0x7FFFFFC7;
 
         private byte[] data;
         private int length;
+        private int position;
         private ArrayPool<byte> pool;
         private int isDisposed;
 
@@ -37,11 +41,22 @@ namespace BetterStreams
 
         public override long Length { get => this.length; }
 
-        public override long Position { get; set; }
+        public override long Position
+        {
+            get => this.position;
+            set
+            {
+                if (value < 0 || value > MaxLength)
+                {
+                    throw new ArgumentOutOfRangeException(nameof(value));
+                }
+
+                this.position = (int)value;
+            }
+        }
 
         public long Capacity => this.data?.Length ?? 0;
 
-#if NETCOREAPP || NET452
         public Span<byte> GetSpan()
         {
             if (this.data != null)
@@ -65,7 +80,6 @@ namespace BetterStreams
                 return default;
             }
         }
-#endif
 
         public bool TryGetBuffer(out ArraySegment<byte> buffer)
         {
@@ -86,89 +100,88 @@ namespace BetterStreams
 
         public override int Read(byte[] buffer, int offset, int count)
         {
+            ValidateArgs(buffer, offset, count);
             this.AssertNotDisposed();
 
-            if (count == 0)
+            var available = this.length - this.position;
+            if (available <= 0 || count == 0)
             {
                 return 0;
             }
 
-            var available = Math.Min(count, this.Length - this.Position);
-            Array.Copy(this.data, this.Position, buffer, offset, available);
-            this.Position += available;
-            return (int)available;
+            var toCopy = Math.Min(count, available);
+            Buffer.BlockCopy(this.data, this.position, buffer, offset, toCopy);
+            this.position += toCopy;
+            return toCopy;
         }
 
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public override long Seek(long offset, SeekOrigin origin)
         {
             this.AssertNotDisposed();
 
+            long basePosition;
             switch (origin)
             {
-                case SeekOrigin.Current: 
-                    if (this.Position + offset < 0 || this.Position + offset > this.Capacity)
-                    {
-                        throw new ArgumentOutOfRangeException(nameof(offset));
-                    }
-                    this.Position += offset;
-                    this.length = (int)Math.Max(this.Position, this.length);
-                    return this.Position;
-
                 case SeekOrigin.Begin:
-                    if (offset < 0 || offset > this.Capacity)
-                    {
-                        throw new ArgumentOutOfRangeException(nameof(offset));
-                    }
+                    basePosition = 0;
+                    break;
 
-                    this.Position = offset;
-                    this.length = (int)Math.Max(this.Position, this.length);
-                    return this.Position;
+                case SeekOrigin.Current:
+                    basePosition = this.position;
+                    break;
 
                 case SeekOrigin.End:
-                    if (this.Length + offset < 0)
-                    {
-                        throw new ArgumentOutOfRangeException(nameof(offset));
-                    }
-
-                    if (this.Length + offset > this.Capacity)
-                    {
-                        this.SetCapacity((int)(this.Length + offset));
-                    }
-
-                    this.Position = this.Length + offset;
-                    this.length = (int)Math.Max(this.Position, this.length);
-                    return this.Position;
+                    basePosition = this.length;
+                    break;
 
                 default:
                     throw new ArgumentOutOfRangeException(nameof(origin));
             }
+
+            var newPosition = basePosition + offset;
+            if (newPosition < 0 || newPosition > MaxLength)
+            {
+                throw new ArgumentOutOfRangeException(nameof(offset));
+            }
+
+            // Like MemoryStream, seeking past the end does not change Length;
+            // the gap is zero-filled on the next Write.
+            this.position = (int)newPosition;
+            return this.position;
         }
 
         public override void SetLength(long value)
         {
             this.AssertNotDisposed();
 
-            if (value < 0)
+            if (value < 0 || value > MaxLength)
             {
                 throw new ArgumentOutOfRangeException(nameof(value));
             }
 
-            if (value > this.Capacity)
+            var newLength = (int)value;
+            if (newLength > this.Capacity)
             {
-                this.SetCapacity((int)value);
+                this.SetCapacity(newLength);
             }
 
-            this.length = (int)value;
-            if (this.Position > this.Length)
+            if (newLength > this.length)
             {
-                this.Position = this.Length;
+                // Rented arrays may contain stale data from other users of the pool.
+                Array.Clear(this.data, this.length, newLength - this.length);
+            }
+
+            this.length = newLength;
+            if (this.position > this.length)
+            {
+                this.position = this.length;
             }
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public override void Write(byte[] buffer, int offset, int count)
         {
+            ValidateArgs(buffer, offset, count);
             this.AssertNotDisposed();
 
             if (count == 0)
@@ -176,15 +189,31 @@ namespace BetterStreams
                 return;
             }
 
-            if (this.Capacity - this.Position < count)
+            var end = (long)this.position + count;
+            if (end > MaxLength)
             {
-                this.SetCapacity((int)(overexpansionFactor * (this.Position + count)));
+                throw new IOException("Stream was too long.");
             }
 
-            Buffer.BlockCopy(buffer, offset, this.data, (int)this.Position, count);
+            if (end > this.Capacity)
+            {
+                var newCapacity = Math.Max(end, Math.Min(end * OverexpansionFactor, MaxLength));
+                this.SetCapacity((int)newCapacity);
+            }
 
-            this.Position += count;
-            this.length = (int)Math.Max(this.Position, this.length);
+            if (this.position > this.length)
+            {
+                // Position was moved past the end: zero the gap instead of exposing stale pooled data.
+                Array.Clear(this.data, this.length, this.position - this.length);
+            }
+
+            Buffer.BlockCopy(buffer, offset, this.data, this.position, count);
+
+            this.position = (int)end;
+            if (this.position > this.length)
+            {
+                this.length = this.position;
+            }
         }
 
         public void WriteTo(Stream stream)
@@ -194,18 +223,18 @@ namespace BetterStreams
 
             AssertNotDisposed();
 
-            stream.Write(this.data, 0, (int)this.Length);
+            if (this.length > 0)
+            {
+                stream.Write(this.data, 0, this.length);
+            }
         }
-
-#if NETCOREAPP
-#endif
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         protected override void Dispose(bool disposing)
         {
             if (Interlocked.CompareExchange(ref this.isDisposed, 1, 0) == 0)
             {
-                this.Position = 0;
+                this.position = 0;
                 this.length = 0;
 
                 if (this.data != null)
@@ -224,11 +253,36 @@ namespace BetterStreams
 
             if (this.data != null)
             {
-                Buffer.BlockCopy(this.data, 0, newData, 0, (int)this.Position);
+                // Copy everything up to Length, not just up to Position:
+                // after a seek backwards, bytes beyond Position are still part of the stream.
+                Buffer.BlockCopy(this.data, 0, newData, 0, this.length);
                 this.pool.Return(data);
             }
 
             this.data = newData;
+        }
+
+        private static void ValidateArgs(byte[] buffer, int offset, int count)
+        {
+            if (buffer == null)
+            {
+                throw new ArgumentNullException(nameof(buffer));
+            }
+
+            if (offset < 0)
+            {
+                throw new ArgumentOutOfRangeException(nameof(offset));
+            }
+
+            if (count < 0)
+            {
+                throw new ArgumentOutOfRangeException(nameof(count));
+            }
+
+            if (buffer.Length - offset < count)
+            {
+                throw new ArgumentException("Offset and count exceed the buffer length.");
+            }
         }
 
         private void AssertNotDisposed()

@@ -88,7 +88,7 @@ namespace BetterStream.Tests
                     readonlyStream.Flush();
                     readonlyStream.Position = 0;
                     bytArrRet = new byte[(int)readonlyStream.Length];
-                    readonlyStream.Read(bytArrRet, 0, (int)readonlyStream.Length);
+                    readonlyStream.ReadExactly(bytArrRet, 0, (int)readonlyStream.Length);
                     for (int i = 0; i < bytArr.Length; i++)
                     {
                         Assert.Equal(bytArr[i], bytArrRet[i]);
@@ -107,7 +107,7 @@ namespace BetterStream.Tests
                 ms2.WriteTo(ms3);
                 ms3.Position = 0;
                 bytArrRet = new byte[(int)ms3.Length];
-                ms3.Read(bytArrRet, 0, (int)ms3.Length);
+                ms3.ReadExactly(bytArrRet, 0, (int)ms3.Length);
                 for (int i = 0; i < bytArr.Length; i++)
                 {
                     Assert.Equal(bytArr[i], bytArrRet[i]);
@@ -141,6 +141,145 @@ namespace BetterStream.Tests
             // We should throw first for the source being disposed...
             Assert.Throws<ObjectDisposedException>(() => memoryStream.CopyTo(disposedStream, 1));
 
+        }
+
+        [Fact]
+        public static void Grow_AfterSeekBack_PreservesDataBeyondPosition()
+        {
+            using (var stream = new PooledMemoryStream(System.Buffers.ArrayPool<byte>.Create(), capacity: 16))
+            {
+                var first = new byte[16];
+                for (int i = 0; i < first.Length; i++)
+                    first[i] = (byte)(i + 1);
+                stream.Write(first, 0, first.Length);
+
+                // Seek back, then grow via SetLength to force a reallocation.
+                stream.Position = 4;
+                stream.SetLength(80);
+
+                Assert.Equal(4, stream.Position);
+                stream.Position = 0;
+                var result = new byte[stream.Length];
+                Assert.Equal(result.Length, stream.Read(result, 0, result.Length));
+
+                Assert.Equal(first, result.AsSpan(0, 16).ToArray());
+                Assert.Equal(new byte[64], result.AsSpan(16).ToArray());
+            }
+        }
+
+        [Fact]
+        public static void Seek_PastEnd_DoesNotChangeLength()
+        {
+            using (var stream = new PooledMemoryStream())
+            {
+                stream.Write(new byte[] { 1, 2, 3 }, 0, 3);
+
+                Assert.Equal(10, stream.Seek(10, SeekOrigin.Begin));
+                Assert.Equal(3, stream.Length);
+
+                Assert.Equal(13, stream.Seek(10, SeekOrigin.End));
+                Assert.Equal(3, stream.Length);
+
+                Assert.Equal(1000, stream.Seek(987, SeekOrigin.Current));
+                Assert.Equal(3, stream.Length);
+
+                Assert.Throws<ArgumentOutOfRangeException>(() => stream.Seek(-1, SeekOrigin.Begin));
+                Assert.Throws<ArgumentOutOfRangeException>(() => stream.Position = -1);
+                Assert.Throws<ArgumentOutOfRangeException>(() => stream.Position = long.MaxValue);
+            }
+        }
+
+        [Fact]
+        public static void WriteAfterSeekPastEnd_ZeroFillsGap()
+        {
+            // Dirty a private pool so the next rent returns stale data.
+            var pool = System.Buffers.ArrayPool<byte>.Create();
+            var dirty = pool.Rent(16); // same bucket the stream rents on first write
+            dirty.AsSpan().Fill(0xFF);
+            pool.Return(dirty);
+
+            using (var stream = new PooledMemoryStream(pool))
+            {
+                stream.Write(new byte[] { 1 }, 0, 1);
+                stream.Seek(5, SeekOrigin.Current);
+                stream.Write(new byte[] { 2 }, 0, 1);
+
+                Assert.Equal(7, stream.Length);
+                Assert.True(stream.TryGetBuffer(out var buffer));
+                Assert.Equal(new byte[] { 1, 0, 0, 0, 0, 0, 2 }, buffer.ToArray());
+            }
+        }
+
+        [Fact]
+        public static void SetLength_Grow_ZeroFills()
+        {
+            var pool = System.Buffers.ArrayPool<byte>.Create();
+            var dirty = pool.Rent(64);
+            dirty.AsSpan().Fill(0xFF);
+            pool.Return(dirty);
+
+            using (var stream = new PooledMemoryStream(pool, capacity: 64))
+            {
+                stream.Write(new byte[] { 1, 2 }, 0, 2);
+                stream.SetLength(1);
+                stream.SetLength(5);
+
+                Assert.True(stream.TryGetBuffer(out var buffer));
+                Assert.Equal(new byte[] { 1, 0, 0, 0, 0 }, buffer.ToArray());
+            }
+        }
+
+        [Fact]
+        public static void Read_AtOrPastEnd_ReturnsZero()
+        {
+            using (var stream = new PooledMemoryStream())
+            {
+                var buffer = new byte[10];
+
+                // Fresh stream with no buffer allocated.
+                Assert.Equal(0, stream.Read(buffer, 0, buffer.Length));
+
+                stream.Write(new byte[] { 1, 2, 3 }, 0, 3);
+                Assert.Equal(0, stream.Read(buffer, 0, buffer.Length));
+
+                stream.Position = 100;
+                Assert.Equal(0, stream.Read(buffer, 0, buffer.Length));
+                Assert.Equal(100, stream.Position);
+            }
+        }
+
+        [Fact]
+        public static void WriteTo_EmptyStream_DoesNotThrow()
+        {
+            using (var stream = new PooledMemoryStream())
+            using (var target = new MemoryStream())
+            {
+                stream.WriteTo(target);
+                Assert.Equal(0, target.Length);
+            }
+        }
+
+        [Fact]
+        public static void Write_InvalidArguments_Throws()
+        {
+            using (var stream = new PooledMemoryStream())
+            {
+                Assert.Throws<ArgumentNullException>(() => stream.Write(null, 0, 0));
+                Assert.Throws<ArgumentOutOfRangeException>(() => stream.Write(new byte[1], -1, 0));
+                Assert.Throws<ArgumentOutOfRangeException>(() => stream.Write(new byte[1], 0, -1));
+                Assert.Throws<ArgumentException>(() => stream.Write(new byte[1], 1, 1));
+                Assert.Throws<ArgumentException>(() => stream.Read(new byte[1], 1, 1));
+            }
+        }
+
+        [Fact]
+        public static void Write_BeyondMaxLength_ThrowsIOException()
+        {
+            using (var stream = new PooledMemoryStream())
+            {
+                stream.Position = 0x7FFFFFC7;
+                Assert.Throws<IOException>(() => stream.Write(new byte[1], 0, 1));
+            }
         }
     }
 }
