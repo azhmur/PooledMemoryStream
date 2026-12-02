@@ -12,9 +12,14 @@
     <PackageProjectUrl>https://github.com/azhmur/PooledMemoryStream</PackageProjectUrl>
     <RepositoryUrl>https://github.com/azhmur/PooledMemoryStream</RepositoryUrl>
     <RepositoryType>github</RepositoryType>
-    <Version>1.1.0</Version>
+    <Version>1.1.1</Version>
     <PackageTags>MemoryStream, ArrayPool, Pool</PackageTags>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
   </PropertyGroup>
+
+  <ItemGroup>
+    <None Include="..\README.md" Pack="true" PackagePath="\" Visible="false" />
+  </ItemGroup>
 
   <ItemGroup>
     <PackageReference Include="System.Buffers" Version="4.6.1" />

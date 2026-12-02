@@ -65,7 +65,7 @@ Beyond the standard `Stream` members (`Read`, `Write`, `Seek`, `SetLength`, `Pos
 ## Benchmarks
 
 Each operation creates a stream, writes `Length` bytes to it in 4 KB blocks, and disposes it.
-[Benchmarks/Streams.cs](Benchmarks/Streams.cs) compares this library with:
+[Benchmarks/Streams.cs](https://github.com/azhmur/PooledMemoryStream/blob/master/Benchmarks/Streams.cs) compares this library with:
 
 - `MemoryStream`, which is built in.
 - [Microsoft.IO.RecyclableMemoryStream](https://www.nuget.org/packages/Microsoft.IO.RecyclableMemoryStream) 4.0.1.
@@ -114,7 +114,7 @@ dotnet run -c Release --project Benchmarks -- --filter '*'
 
 ## Releasing
 
-Pushing a `v*` tag (for example `v1.1.0`) triggers [publish.yml](.github/workflows/publish.yml), which:
+Pushing a `v*` tag (for example `v1.1.0`) triggers [publish.yml](https://github.com/azhmur/PooledMemoryStream/blob/master/.github/workflows/publish.yml), which:
 
 1. Runs the tests.
 2. Packs the library, with the version taken from the tag.
