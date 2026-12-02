@@ -11,7 +11,8 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      id-token: write # required for NuGet trusted publishing (OIDC)
+      id-token: write     # NuGet trusted publishing (OIDC) and signing attestations
+      attestations: write # store build provenance attestations
 
     steps:
     - uses: actions/checkout@v7
@@ -29,6 +30,15 @@ jobs:
 
     - name: Pack
       run: dotnet pack PooledMemoryStream/BetterStreams.csproj --configuration Release -p:Version=${{ env.VERSION }} --output ./artifacts
+
+    # nuget.org adds a repository signature to the .nupkg, which changes its hash,
+    # so the DLL is attested too: it stays byte-identical inside the published package.
+    - name: Attest build provenance
+      uses: actions/attest-build-provenance@v4
+      with:
+        subject-path: |
+          ./artifacts/*.nupkg
+          ./PooledMemoryStream/bin/Release/netstandard2.0/BetterStreams.dll
 
     # Exchanges the GitHub OIDC token for a short-lived NuGet API key.
     # Requires a trusted publishing policy on nuget.org for this repo + publish.yml.
