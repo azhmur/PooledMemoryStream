@@ -20,8 +20,8 @@ namespace Benchmarks
             benchmarks.Run(
                 args,
                 ManualConfig.Create(DefaultConfig.Instance)
-                    .With(Job.MediumRun.WithLaunchCount(1).WithGcServer(true))
-                    .With(MemoryDiagnoser.Default));
+                    .AddJob(Job.MediumRun.WithLaunchCount(1).WithGcServer(true))
+                    .AddDiagnoser(MemoryDiagnoser.Default));
         }
     }
 }
