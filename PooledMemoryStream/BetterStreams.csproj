@@ -15,6 +15,15 @@
     <Version>1.1.1</Version>
     <PackageTags>MemoryStream, ArrayPool, Pool</PackageTags>
     <PackageReadmeFile>README.md</PackageReadmeFile>
+
+    <!-- Deterministic, reproducible build with SourceLink (built into the .NET SDK) -->
+    <Deterministic>true</Deterministic>
+    <ContinuousIntegrationBuild Condition="'$(GITHUB_ACTIONS)' == 'true'">true</ContinuousIntegrationBuild>
+    <PublishRepositoryUrl>true</PublishRepositoryUrl>
+    <EmbedUntrackedSources>true</EmbedUntrackedSources>
+    <DebugType>portable</DebugType>
+    <IncludeSymbols>true</IncludeSymbols>
+    <SymbolPackageFormat>snupkg</SymbolPackageFormat>
   </PropertyGroup>
 
   <ItemGroup>
